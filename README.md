@@ -1,8 +1,8 @@
 # Actual Budget MCP
 
-A private, read-only [MCP](https://modelcontextprotocol.io) server that lets Claude Desktop answer questions about your self-hosted [Actual Budget](https://actualbudget.org).
+A private, mostly read-only [MCP](https://modelcontextprotocol.io) server that lets Claude Desktop answer questions about your self-hosted [Actual Budget](https://actualbudget.org).
 
-- **Read-only.** It has no tools to add, change or delete anything in your budgets.
+- **Mostly read-only.** The only change it can make is setting a transaction's category; it has no tools to add or delete anything.
 - **Two budgets.** Your own and, optionally, a shared one.
 - **Password lock.** An encrypted budget needs its password before Claude can read it, and you can log out at any time.
 - **Runs on your computer.** Your Actual server does not need to be open to the internet.
@@ -150,6 +150,7 @@ The included `.gitignore` keeps `settings.json`, `data` and `node_modules` out o
 | `get_budget_month` | Budgeted, spent and remaining per category for a month                                            |
 | `get_transactions` | Transactions in a date range, filtered by account, category, payee, text, amount or uncategorised |
 | `get_spending`     | Total spending by category, group, payee or month                                                 |
+| `set_category`     | Sets the category of one transaction, found by id from `get_transactions`                         |
 | `lock_status`      | Which budgets are locked, and time left                                                           |
 | `log_out`          | Locks one or all password-protected budgets                                                       |
 
@@ -207,7 +208,7 @@ Then add this next to `args` in the Claude Desktop config:
 
 ## Limitations
 
-- It cannot import statements, categorise transactions or set budget amounts.
+- It cannot import statements, add payees or categories, or set budget amounts. It can only set a transaction's category to one that already exists.
 - It works only while Claude Desktop is running on this computer.
 - Package updates are not automatic. Run `npm audit` now and then to check for known vulnerabilities.
 - It was built with version 26.12.0 of Actual's API. A much older or newer server may need a different version.

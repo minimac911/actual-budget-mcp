@@ -1,4 +1,4 @@
-// Private, read-only MCP server for Actual Budget.
+// Private MCP server for Actual Budget. Read-only, except it can set a transaction's category.
 import * as budget from "./budget.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -16,7 +16,7 @@ const server = new McpServer(
   { name: "actual-budget", version: "2.0.0" },
   {
     instructions: [
-      "Read-only access to Actual Budget. Amounts are in the budget's own currency; in transactions, negative means money out.",
+      "Read-only access to Actual Budget, except set_category can change a transaction's category. Amounts are in the budget's own currency; in transactions, negative means money out.",
       `The user is ${owner}. "My budget" or "${owner}'s budget" is "mine".${hasShared ? ' "Shared", "our" or "household" budget is "shared".' : ""}`,
       'If it is unclear which budget is meant, ask before calling a tool. Always ask when they mention someone\'s "contribution". Otherwise keep using the budget already being discussed, and say which budget an answer is from.',
       "No one else's personal budget is connected here. If asked for one, say so, and do not use another budget instead.",
@@ -31,10 +31,16 @@ const which = z
     `"mine" is ${owner}'s personal budget${hasShared ? '; "shared" is the household budget' : ""}. If unclear, ask the user instead of guessing.`,
   );
 
-function register(name, description, inputSchema, run) {
+function register(
+  name,
+  description,
+  inputSchema,
+  run,
+  annotations = { readOnlyHint: true },
+) {
   server.registerTool(
     name,
-    { description, inputSchema, annotations: { readOnlyHint: true } },
+    { description, inputSchema, annotations },
     async (args) => {
       try {
         return {
@@ -51,12 +57,13 @@ function register(name, description, inputSchema, run) {
     },
   );
 }
-const tool = (name, description, schema, fn) =>
+const tool = (name, description, schema, fn, annotations) =>
   register(
     name,
     description,
     { budget: which, ...schema },
     ({ budget: key, ...args }) => budget.withBudget(key, () => fn(args)),
+    annotations,
   );
 
 tool(
@@ -73,7 +80,7 @@ tool(
 );
 tool(
   "get_transactions",
-  "Find transactions in a date range, with optional filters. Text filters match part of a name, ignoring case. Split transactions appear as their separate parts.",
+  "Find transactions in a date range, with optional filters. Text filters match part of a name, ignoring case. Split transactions appear as their separate parts. Each result's id can be passed to set_category.",
   {
     startDate: date,
     endDate: date,
@@ -100,6 +107,13 @@ tool(
     groupBy: z.enum(["category", "group", "payee", "month"]).optional(),
   },
   budget.spending,
+);
+tool(
+  "set_category",
+  "Set the category of one transaction. Find its id first with get_transactions. Matches the category name exactly, ignoring case.",
+  { id: z.string(), category: z.string() },
+  budget.setCategory,
+  { readOnlyHint: false, idempotentHint: true },
 );
 
 register(
