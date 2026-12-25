@@ -1,4 +1,4 @@
-// Talks to Actual Budget. Only read functions of the official API are used here.
+// Talks to Actual Budget. Mostly read functions of the official API; the one exception is setCategory.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -380,6 +380,7 @@ export async function transactions({
       note: `Showing the newest ${limit}. The total covers all ${hit.length}.`,
     }),
     transactions: hit.slice(0, limit).map((t) => ({
+      id: t.id,
       date: t.date,
       amount: money(t.amount),
       payee: t.payee,
@@ -390,6 +391,17 @@ export async function transactions({
       ...(!t.cleared && { uncleared: true }),
     })),
   };
+}
+
+export async function setCategory({ id, category }) {
+  const cats = await api.getCategories();
+  const match = cats.find((c) => c.name.toLowerCase() === category.toLowerCase());
+  if (!match)
+    throw new Error(
+      `No category named "${category}". Available: ${cats.map((c) => c.name).join(", ")}.`,
+    );
+  await api.updateTransaction(id, { category: match.id });
+  return { status: `Set category to "${match.name}".` };
 }
 
 // Leaves out off-budget accounts, income, and transfers that have no category.

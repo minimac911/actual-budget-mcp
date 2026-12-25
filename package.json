@@ -1,7 +1,7 @@
 {
   "name": "my-actual-budget-mcp",
   "version": "2.0.0",
-  "description": "Private, read-only MCP server for Actual Budget",
+  "description": "Private, mostly read-only MCP server for Actual Budget",
   "type": "module",
   "private": true,
   "engines": { "node": ">=22" },
