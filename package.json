@@ -5,7 +5,11 @@
   "type": "module",
   "private": true,
   "engines": { "node": ">=22" },
-  "scripts": { "setup": "node setup.js" },
+  "scripts": {
+    "setup": "node setup.js",
+    "privacy-admin": "node privacy-admin.js",
+    "test": "node --experimental-test-module-mocks --test"
+  },
   "dependencies": {
     "@actual-app/api": "26.12.0",
     "@modelcontextprotocol/sdk": "1.32.3",

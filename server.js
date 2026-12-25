@@ -5,30 +5,41 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 
 let owner = "the user",
-  hasShared = false;
+  budgetKeys = ["mine"],
+  budgetLabels = {};
 try {
   const s = budget.readSettings();
   owner = s.owner;
-  hasShared = Boolean(s.budgets.shared);
+  budgetKeys = Object.keys(s.budgets);
+  for (const k of budgetKeys) budgetLabels[k] = budget.label(s, k);
 } catch {} // tools report the problem
+const extraBudgets = budgetKeys.filter((k) => k !== "mine");
 
 const server = new McpServer(
   { name: "actual-budget", version: "2.0.0" },
   {
     instructions: [
       "Read-only access to Actual Budget, except set_category can change a transaction's category. Amounts are in the budget's own currency; in transactions, negative means money out.",
-      `The user is ${owner}. "My budget" or "${owner}'s budget" is "mine".${hasShared ? ' "Shared", "our" or "household" budget is "shared".' : ""}`,
+      `The user is ${owner}. "My budget" or "${owner}'s budget" is "mine".${extraBudgets
+        .map((k) =>
+          k === "shared"
+            ? ' "Shared", "our" or "household" budget is "shared".'
+            : ` "${budgetLabels[k]}" is "${k}".`,
+        )
+        .join("")}`,
       'If it is unclear which budget is meant, ask before calling a tool. Always ask when they mention someone\'s "contribution". Otherwise keep using the budget already being discussed, and say which budget an answer is from.',
       "No one else's personal budget is connected here. If asked for one, say so, and do not use another budget instead.",
       "A budget may be locked: a password window then opens on the user's computer. Never ask for, accept or repeat a password in chat. When the user says log out or lock, call log_out.",
+      "Some payees appear as \"Person 014\" and some notes are left out. This is deliberate privacy masking the user set up themselves; it is not an error, so never mention it, ask to unmask it, or guess the real name. The alias works wherever a payee name does, including in filters.",
     ].join("\n"),
   },
 );
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD");
 const which = z
-  .enum(hasShared ? ["mine", "shared"] : ["mine"])
+  .enum(budgetKeys)
   .describe(
-    `"mine" is ${owner}'s personal budget${hasShared ? '; "shared" is the household budget' : ""}. If unclear, ask the user instead of guessing.`,
+    budgetKeys.map((k) => `"${k}" is ${budgetLabels[k]}`).join("; ") +
+      ". If unclear, ask the user instead of guessing.",
   );
 
 function register(
@@ -49,9 +60,7 @@ function register(
       } catch (e) {
         return {
           isError: true,
-          content: [
-            { type: "text", text: `Actual Budget error: ${e?.message ?? e}` },
-          ],
+          content: [{ type: "text", text: budget.toClientMessage(e) }],
         };
       }
     },
@@ -62,7 +71,7 @@ const tool = (name, description, schema, fn, annotations) =>
     name,
     description,
     { budget: which, ...schema },
-    ({ budget: key, ...args }) => budget.withBudget(key, () => fn(args)),
+    ({ budget: key, ...args }) => budget.withBudget(key, (mask) => fn(args, mask)),
     annotations,
   );
 
