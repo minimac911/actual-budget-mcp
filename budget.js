@@ -2,6 +2,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { SafeError, toClientMessage } from "./privacy/safe-error.js";
+import { loadMaskContext } from "./privacy/mask.js";
+import { maskRows, filterTransactions, groupSpending } from "./privacy/apply.js";
+
+export { SafeError, toClientMessage };
 
 // MCP uses stdout for its own messages, and Claude Desktop saves stderr to a log file.
 // Actual's own logging is switched off so budget details end up in neither.
@@ -17,7 +22,9 @@ const api = await import("@actual-app/api");
 const { q } = api;
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-export const SETTINGS_FILE = path.join(here, "settings.json");
+// Override only exists so tests can point at a fixture file instead of the real settings.json.
+export const SETTINGS_FILE =
+  process.env.ACTUAL_BUDGET_SETTINGS_FILE ?? path.join(here, "settings.json");
 const DATA_ROOT = path.join(here, "data");
 const DATA_DIR = path.join(DATA_ROOT, String(process.pid)); // each running copy gets its own folder
 const SYNC_EVERY_MS = 60_000;
@@ -25,16 +32,16 @@ const ANSWER_WAIT_MS = 45_000; // reply before Claude gives up on the request; t
 
 export function readSettings() {
   if (!fs.existsSync(SETTINGS_FILE))
-    throw new Error("settings.json is missing. Run: node setup.js");
+    throw new SafeError("settings.json is missing. Run: node setup.js");
   const s = JSON.parse(
     fs.readFileSync(SETTINGS_FILE, "utf8").replace(/^\uFEFF/, ""),
   );
   if (!s.serverURL || !s.password || !s.owner || !s.budgets?.mine)
-    throw new Error(
+    throw new SafeError(
       "settings.json is from an older version or incomplete. Run: node setup.js",
     );
   if (!(s.lockAfterHours > 0 && s.lockAfterHours <= 24))
-    throw new Error(
+    throw new SafeError(
       '"lockAfterHours" in settings.json must be between 0 and 24.',
     );
   return s;
@@ -128,15 +135,20 @@ export async function close() {
   wipe(DATA_DIR);
 }
 
-const label = (s, key) =>
-  key === "mine" ? `${s.owner}'s budget` : "shared budget";
+export const label = (s, key) =>
+  s.budgets[key]?.label ??
+  (key === "mine"
+    ? `${s.owner}'s budget`
+    : key === "shared"
+      ? "shared budget"
+      : key);
 
 async function askAndUnlock(s, key) {
   let message = "";
   for (let attempt = 1; attempt <= 3; attempt++) {
     const password = await askPassword(label(s, key), message);
     if (!password)
-      throw new Error(
+      throw new SafeError(
         "The password window was closed, so this budget is still locked. Do not retry unless the user asks.",
       );
     try {
@@ -155,7 +167,7 @@ async function askAndUnlock(s, key) {
       message = "That password did not work. Try again.";
     }
   }
-  throw new Error(
+  throw new SafeError(
     "Wrong password three times. This budget is still locked. Do not retry unless the user asks.",
   );
 }
@@ -211,7 +223,7 @@ export async function status() {
 export async function withBudget(key, fn) {
   const s = readSettings();
   if (!s.budgets[key])
-    throw new Error(
+    throw new SafeError(
       `The ${label(s, key)} is not set up here. Run: node setup.js`,
     );
   const needsPassword = s.budgets[key].locked;
@@ -231,14 +243,14 @@ export async function withBudget(key, fn) {
     const outcome = await Promise.race([opening.get(key), waited]);
     clearTimeout(timer);
     if (outcome === "waiting")
-      throw new Error(
+      throw new SafeError(
         "A password window is open on the user's computer. Ask them to enter the password there, never in chat, and then to repeat their question.",
       );
   }
   return enqueue(async () => {
     await lockExpired();
     if (needsPassword && !unlocked.has(key))
-      throw new Error("This budget is locked. Ask again to unlock it.");
+      throw new SafeError("This budget is locked. Ask again to unlock it.");
     let warning;
     if (current !== key) await openBudget(s, key, unlocked.get(key)?.password);
     else if (Date.now() - lastSync.get(key) > SYNC_EVERY_MS) {
@@ -249,10 +261,13 @@ export async function withBudget(key, fn) {
         warning = `Could not refresh from the server (${e.message}). Data is from ${new Date(lastSync.get(key)).toLocaleString()}.`;
       }
     }
+    const realAccountIds = new Set((await api.getAccounts()).map((a) => a.id));
+    const mask = loadMaskContext(key, realAccountIds);
+    const warnings = [warning, mask.warning].filter(Boolean).join(" ");
     return {
       budget: label(s, key),
-      ...(warning && { warning }),
-      ...(await fn()),
+      ...(warnings && { warning: warnings }),
+      ...(await fn(mask)),
     };
   });
 }
@@ -267,22 +282,36 @@ const FIELDS = {
   notes: "notes",
   cleared: "cleared",
   account: "account.name",
+  accountId: "account.id",
   offbudget: "account.offbudget",
   payee: "payee.name",
   transfer: "payee.transfer_acct",
   category: "category.name",
+  categoryId: "category.id",
   group: "category.group.name",
+  groupId: "category.group",
   income: "category.is_income",
 };
-const has = (value, text) =>
-  (value ?? "").toLowerCase().includes(text.toLowerCase());
+// For setup.js, which only needs a count and never shows account names to Claude.
+export const openAccountCount = async () =>
+  (await api.getAccounts()).filter((a) => !a.closed).length;
 
-export async function accounts({ includeClosed = false } = {}) {
+// For privacy-admin.js only: that tool runs locally, in your own terminal, and is allowed to see
+// real names. These are never used on the path that answers Claude.
+export const rawAccounts = () => api.getAccounts();
+export const rawCategories = async () => {
+  const groups = await api.getCategoryGroups();
+  return groups.flatMap((g) =>
+    (g.categories ?? []).map((c) => ({ ...c, groupId: g.id, groupName: g.name })),
+  );
+};
+
+export async function accounts({ includeClosed = false } = {}, mask) {
   const list = [];
   for (const a of await api.getAccounts()) {
     if (a.closed && !includeClosed) continue;
     list.push({
-      name: a.name,
+      name: mask.displayAccount(a.id, a.name),
       balance: money(await api.getAccountBalance(a.id)),
       onBudget: !a.offbudget,
       ...(a.closed && { closed: true }),
@@ -297,10 +326,10 @@ export async function accounts({ includeClosed = false } = {}) {
   };
 }
 
-export async function budgetMonth({ month }) {
+export async function budgetMonth({ month }, mask) {
   const months = await api.getBudgetMonths();
   if (!months.includes(month))
-    throw new Error(
+    throw new SafeError(
       `No budget for ${month}. Available: ${months[0]} to ${months.at(-1)}.`,
     );
   const b = await api.getBudgetMonth(month);
@@ -320,15 +349,15 @@ export async function budgetMonth({ month }) {
     groups: b.categoryGroups
       .filter((g) => !g.hidden)
       .map((g) => ({
-        group: g.name,
+        group: mask.displayGroup(g.id, g.name),
         ...(g.is_income && { income: true }),
         categories: g.categories
           .filter((c) => !c.hidden)
           .map((c) =>
             c.received !== undefined
-              ? { name: c.name, received: money(c.received) }
+              ? { name: mask.displayCategory(c.id, c.name), received: money(c.received) }
               : {
-                  name: c.name,
+                  name: mask.displayCategory(c.id, c.name),
                   budgeted: money(c.budgeted),
                   spent: money(-c.spent),
                   balance: money(c.balance),
@@ -340,7 +369,7 @@ export async function budgetMonth({ month }) {
 }
 
 const inRange = (startDate, endDate) => {
-  if (startDate > endDate) throw new Error("startDate is after endDate.");
+  if (startDate > endDate) throw new SafeError("startDate is after endDate.");
   return q("transactions").filter({
     $and: [{ date: { $gte: startDate } }, { date: { $lte: endDate } }],
   });
@@ -357,22 +386,22 @@ export async function transactions({
   maxAmount,
   uncategorised,
   limit = 100,
-}) {
+}, mask) {
   const all = await rows(
     inRange(startDate, endDate)
       .select(Object.entries(FIELDS).map(([k, v]) => ({ [k]: v })))
       .orderBy({ date: "desc" }),
   );
-  const hit = all.filter(
-    (t) =>
-      (!account || has(t.account, account)) &&
-      (!category || has(t.category, category)) &&
-      (!payee || has(t.payee, payee)) &&
-      (!text || has(t.notes, text) || has(t.payee, text)) &&
-      (minAmount === undefined || t.amount >= minAmount * 100) &&
-      (maxAmount === undefined || t.amount <= maxAmount * 100) &&
-      (!uncategorised || (!t.category && !t.transfer && !t.offbudget)),
-  );
+  const views = await maskRows(all, mask);
+  const hit = filterTransactions(views, {
+    account,
+    category,
+    payee,
+    text,
+    minAmount,
+    maxAmount,
+    uncategorised,
+  });
   return {
     matched: hit.length,
     total: money(hit.reduce((s, t) => s + t.amount, 0)),
@@ -393,54 +422,38 @@ export async function transactions({
   };
 }
 
-export async function setCategory({ id, category }) {
+export async function setCategory({ id, category }, mask) {
   const cats = await api.getCategories();
-  const match = cats.find((c) => c.name.toLowerCase() === category.toLowerCase());
+  const displayName = (c) => mask.displayCategory(c.id, c.name);
+  const match = cats.find(
+    (c) => displayName(c).toLowerCase() === category.toLowerCase(),
+  );
   if (!match)
-    throw new Error(
-      `No category named "${category}". Available: ${cats.map((c) => c.name).join(", ")}.`,
+    throw new SafeError(
+      `No category named "${category}". Available: ${cats.map(displayName).join(", ")}.`,
     );
   await api.updateTransaction(id, { category: match.id });
-  return { status: `Set category to "${match.name}".` };
+  return { status: `Set category to "${displayName(match)}".` };
 }
 
 // Leaves out off-budget accounts, income, and transfers that have no category.
-export async function spending({ startDate, endDate, groupBy = "category" }) {
+export async function spending({ startDate, endDate, groupBy = "category" }, mask) {
   const all = await rows(
     inRange(startDate, endDate).select(
       Object.entries(FIELDS).map(([k, v]) => ({ [k]: v })),
     ),
   );
-  const spend = all.filter(
-    (t) => !t.offbudget && !t.income && !(t.transfer && !t.category),
-  );
-  const key = {
-    category: (t) =>
-      t.category ? `${t.group}: ${t.category}` : "Uncategorised",
-    group: (t) => t.group ?? "Uncategorised",
-    payee: (t) => t.payee ?? "No payee",
-    month: (t) => t.date.slice(0, 7),
-  }[groupBy];
-  const out = new Map();
-  for (const t of spend) {
-    const e = out.get(key(t)) ?? { cents: 0, count: 0 };
-    e.cents -= t.amount;
-    e.count++;
-    out.set(key(t), e);
-  }
-  const list = [...out].map(([name, e]) => ({
-    name,
-    spent: money(e.cents),
-    transactions: e.count,
-  }));
-  list.sort((a, b) =>
-    groupBy === "month" ? a.name.localeCompare(b.name) : b.spent - a.spent,
-  );
+  const views = await maskRows(all, mask);
+  const { spend, list } = groupSpending(views, groupBy);
   return {
     startDate,
     endDate,
     totalSpent: money(-spend.reduce((s, t) => s + t.amount, 0)),
     note: "Net of refunds. Excludes income, off-budget accounts and plain transfers.",
-    results: list,
+    results: list.map((e) => ({
+      name: e.name,
+      spent: money(e.cents),
+      transactions: e.count,
+    })),
   };
 }

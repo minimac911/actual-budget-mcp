@@ -3,7 +3,8 @@
 A private, mostly read-only [MCP](https://modelcontextprotocol.io) server that lets Claude Desktop answer questions about your self-hosted [Actual Budget](https://actualbudget.org).
 
 - **Mostly read-only.** The only change it can make is setting a transaction's category; it has no tools to add or delete anything.
-- **Two budgets.** Your own and, optionally, a shared one.
+- **More than one budget.** Your own, optionally a shared one, and any others you add during setup.
+- **Payee masking.** Pick specific accounts (by their real-world owner, e.g. someone else's), and every payee name and note in them is hidden from Claude by default, replaced with a stable alias like "Person 014".
 - **Password lock.** An encrypted budget needs its password before Claude can read it, and you can log out at any time.
 - **Runs on your computer.** Your Actual server does not need to be open to the internet.
 - **Few direct dependencies.** Actual's official API, the official MCP SDK, and `zod` for checking input.
@@ -16,11 +17,13 @@ A private, mostly read-only [MCP](https://modelcontextprotocol.io) server that l
 - [Usage](#usage)
 - [The password lock](#the-password-lock)
 - [Settings](#settings)
+- [Payee masking](#payee-masking)
 - [Security and privacy](#security-and-privacy)
 - [Tools](#tools)
 - [How it works](#how-it-works)
 - [Troubleshooting](#troubleshooting)
 - [Limitations](#limitations)
+- [Tests](#tests)
 - [Uninstall](#uninstall)
 
 ## Requirements
@@ -45,7 +48,7 @@ A private, mostly read-only [MCP](https://modelcontextprotocol.io) server that l
    node setup.js
    ```
 
-   Setup asks for your first name, server address and server password. It then lists your budgets so you can pick your own and, optionally, a shared one. If a budget is encrypted, it also asks for that password to test it, but does not save it.
+   Setup asks for your first name, server address and server password. It then lists your budgets so you can pick your own, optionally a shared one, and then as many further budgets as you like, each under a short name and a label you choose. If a budget is encrypted, it also asks for that password to test it, but does not save it.
 
 3. In Claude Desktop, open **Settings > Developer > Edit Config** and add the text that setup prints. It looks like this:
 
@@ -113,13 +116,41 @@ Locking forgets the password and deletes the local copy of that budget.
 
 Setup creates `settings.json`. Run `node setup.js` again to change it, or edit it by hand and restart Claude Desktop.
 
-| Setting                          | Meaning                                                     |
-| -------------------------------- | ----------------------------------------------------------- |
-| `owner`                          | Your name, so that "my budget" means yours                  |
-| `serverURL`                      | Address of your Actual server                               |
-| `password`                       | Actual **server** password                                  |
-| `lockAfterHours`                 | Hours until an unlocked budget locks; more than 0, up to 24 |
-| `budgets.mine`, `budgets.shared` | Name, sync ID and whether the budget is locked              |
+| Setting          | Meaning                                                      |
+| ---------------- | ------------------------------------------------------------- |
+| `owner`         | Your name, so that "my budget" means yours                  |
+| `serverURL`     | Address of your Actual server                               |
+| `password`      | Actual **server** password                                  |
+| `lockAfterHours`| Hours until an unlocked budget locks; more than 0, up to 24 |
+| `budgets.<key>` | Name, sync ID, whether it's locked, and its display label   |
+
+`budgets.mine` and, if you added one, `budgets.shared` are always available. During setup you can add further budgets under short names of your choosing (e.g. `caitlyn`), each with a label Claude will use for it (e.g. "Caitlyn's budget").
+
+## Payee masking
+
+For any budget, you can pick specific accounts whose payees Claude never sees by their real name. This is for accounts where the money moves between *other* people - for example a household member's own account in a shared budget - where notes and payee names could otherwise expose things about them that aren't yours to share.
+
+**How it works**
+
+- Masking is chosen per account, by that account's ID, stored in a local config file. Renaming the account later doesn't turn masking off.
+- In a masked account, every payee is replaced with a stable alias like "Person 014" by default, and notes and the original imported payee text are left out entirely.
+- The alias is yours to keep: the same person always gets the same alias, everywhere, including in accounts and budgets you haven't masked - so their name doesn't leak there either once it's been hidden once.
+- You can mark specific payees as businesses; their real name is always shown, in every account.
+- Account, category and category group names can also be given an alias, for cases where the name itself identifies someone (e.g. a category called "Gifts for Caitlyn").
+- Filters (`account`, `category`, `payee`, `text`) match only what Claude can see, so asking it to search for a hidden name or note confirms nothing. An alias like "Person 014" works as a filter value too.
+- If the masking config is missing, unreadable, or refers to an account that no longer exists, every account is masked until this is fixed - never the other way around.
+
+**The admin tool**
+
+Run this yourself, in your own terminal; it is never exposed to Claude:
+
+```
+node privacy-admin.js
+```
+
+with no arguments for the full command list - listing accounts and categories, turning masking on or off per account, listing payees you haven't reviewed yet, marking a business, linking a spelling variant to an existing person, and looking up either side of an alias. Variants are never merged automatically - if "Caity" and "Caitlyn Mostert" are the same person, link them yourself.
+
+The alias map and masking config live outside this folder (under `%APPDATA%\actual-budget-mcp-privacy\`, or a gitignored `privacy-data/` folder here if `APPDATA` isn't set), so they survive updates and are never committed. The running server rereads both on every request, so changes you make with the admin tool - turning masking on or off, adding an alias - take effect on your very next question, with no restart needed.
 
 ## Security and privacy
 
@@ -129,6 +160,7 @@ Setup creates `settings.json`. Run `node setup.js` again to change it, or edit i
 - Only the budgets chosen in setup can be opened.
 - Actual's own logging is switched off, so it does not end up in Claude Desktop's log files.
 - Package versions are fixed in `package-lock.json`, and install scripts are disabled in `.npmrc`.
+- Payees, notes and other text are masked before any tool builds its response, and errors are stripped of anything but your own generic, pre-written messages - so a bug can't make budget content show up where it shouldn't.
 
 **What to be aware of**
 
@@ -137,8 +169,10 @@ Setup creates `settings.json`. Run `node setup.js` again to change it, or edit i
 - While a budget is open, a readable copy sits in the `data` folder. After a crash or power cut, it can remain until the server next starts.
 - Anyone using your Windows user, or an administrator of the computer, could read these files.
 - While a budget is unlocked, any chat in your Claude account that can reach this computer can read it.
+- Payee masking hides names from Claude, not from you - the admin tool, Actual itself, and anyone with access to this computer can still see everything.
+- The alias map and masking config are as readable as `settings.json`: anyone using your Windows user, or an administrator, could open them.
 
-The included `.gitignore` keeps `settings.json`, `data` and `node_modules` out of Git.
+The included `.gitignore` keeps `settings.json`, `data`, `node_modules` and the local `privacy-data/` fallback out of Git.
 
 **More than one person.** Each person should use their own Windows user, Claude account and copy of this folder. "My budget" then means theirs, and both can still connect the shared budget.
 
@@ -160,22 +194,28 @@ Notes on the figures:
 - `get_spending` subtracts refunds. It leaves out income, off-budget accounts, and transfers without a category.
 - Split transactions are counted by their parts.
 - Hidden categories are left out of the category list in `get_budget_month`, but are still part of its totals.
+- In a masked account, payees are replaced with an alias and notes are left out - see [Payee masking](#payee-masking).
 
 ## How it works
 
 ```
 Claude Desktop  <-- stdio -->  server.js  <-->  budget.js  <-- HTTP(S) -->  Actual server
-                                                    |
-                                             ask-password.js
+                                                    |     \
+                                             ask-password.js  privacy/ (masking)
+                                                                   ^
+                                                        privacy-admin.js (you, in a terminal)
 ```
 
-| File              | Purpose                                                      |
-| ----------------- | ------------------------------------------------------------ |
-| `server.js`       | Defines the tools and tells Claude which budget is which     |
-| `budget.js`       | Opens, syncs, locks and reads budgets through Actual's API   |
-| `ask-password.js` | Shows the Windows password window                            |
-| `setup.js`        | Asks for your details, tests them and writes `settings.json` |
-| `data/`           | Temporary local copies, deleted on lock or exit              |
+| File                 | Purpose                                                        |
+| -------------------- | ---------------------------------------------------------------- |
+| `server.js`          | Defines the tools and tells Claude which budget is which      |
+| `budget.js`          | Opens, syncs, locks and reads budgets through Actual's API    |
+| `ask-password.js`    | Shows the Windows password window                              |
+| `setup.js`           | Asks for your details, tests them and writes `settings.json` |
+| `cli.js`             | Small terminal prompt helper shared by `setup.js` and `privacy-admin.js` |
+| `privacy/`           | The masking layer: config, alias map, and applying both to tool output |
+| `privacy-admin.js`   | Local-only command to manage masking; never exposed to Claude  |
+| `data/`              | Temporary local copies, deleted on lock or exit                |
 
 Actual's server stores budget files rather than answering questions about them. The API therefore downloads the budget and does the calculations locally, using Actual's own code. It refreshes from the server at most once a minute.
 
@@ -193,6 +233,7 @@ Actual opens one budget at a time, so requests run one after another. Switching 
 | `out-of-sync-migrations`                               | Actual is newer than this API version. Run `npm install @actual-app/api@latest`.                           |
 | A budget stopped opening after changing its encryption | Run `node setup.js` again.                                                                                 |
 | Files cannot be replaced or deleted                    | Quit Claude Desktop from the tray first.                                                                   |
+| A budget warns its privacy config has a problem        | Run `node privacy-admin.js accounts <key>` to check the config matches real account IDs. Until fixed, every account in that budget is masked. |
 
 **Self-signed HTTPS certificate.** Before running setup, enter:
 
@@ -212,6 +253,14 @@ Then add this next to `args` in the Claude Desktop config:
 - It works only while Claude Desktop is running on this computer.
 - Package updates are not automatic. Run `npm audit` now and then to check for known vulnerabilities.
 - It was built with version 26.12.0 of Actual's API. A much older or newer server may need a different version.
+
+## Tests
+
+```
+npm test
+```
+
+Runs entirely on invented fixtures - no real budget, settings, or privacy data is touched.
 
 ## Uninstall
 
