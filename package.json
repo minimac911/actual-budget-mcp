@@ -1,0 +1,26 @@
+{
+  "name": "actual-budget-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "setup": "node src/cli.ts setup",
+    "unlock": "node src/cli.ts unlock",
+    "lock": "node src/cli.ts lock",
+    "check": "tsc --noEmit",
+    "test": "node --test \"test/*.test.ts\""
+  },
+  "dependencies": {
+    "@actual-app/api": "26.12.0",
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "@napi-rs/keyring": "2.1.3",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "typescript": "7.1.2"
+  }
+}
