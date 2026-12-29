@@ -1,0 +1,11 @@
+node_modules/
+*.log
+
+# secrets and local budget data
+.env*
+!.env.example
+/settings.json
+data/
+
+# per-machine Claude settings
+.claude/settings.local.json
