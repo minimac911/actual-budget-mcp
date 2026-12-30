@@ -10,7 +10,7 @@ import { Entry, findCredentials } from "@napi-rs/keyring";
 import { reader } from "../src/actual.ts";
 import { saveBudget, saveUnlock } from "../src/secrets.ts";
 
-test("only read methods of the library are reachable", () => {
+test("reading tools reach only read methods, and one method can write", () => {
   assert.deepEqual(Object.keys(reader).sort(), [
     "aqlQuery", "getAccountBalance", "getAccounts", "getBudgetMonth", "getCategoryGroups", "getCategoryTemplateAmount", "q",
   ]);
@@ -20,9 +20,12 @@ test("only read methods of the library are reachable", () => {
     if (f !== "actual.ts") assert.doesNotMatch(text, /@actual-app/, f);
     else
       assert.deepEqual([...new Set([...text.matchAll(/\bactual\.(\w+)/g)].map((m) => m[1]))].sort(), [
-        ...Object.keys(reader), "downloadBudget", "getBudgets", "init", "sync",
+        ...Object.keys(reader), "downloadBudget", "getBudgets", "init", "sync", "updateTransaction",
       ].sort());
   }
+  // Only the apply step is handed the writing method.
+  for (const f of fs.readdirSync(src))
+    if (f !== "actual.ts") assert.doesNotMatch(fs.readFileSync(path.join(src, f), "utf8"), /\bupdateTransaction\b/, f);
   const sent = [...fs.readFileSync(path.join(src, "actual.ts"), "utf8").matchAll(/\.send\(([^)]*)\)/g)].map((m) => m[1]);
   assert.deepEqual(sent, ['"close-budget"']);
 });
@@ -123,6 +126,8 @@ if (fixture) {
     assert.equal((await total({ ...base, category: null })).n, 0);
     assert.ok((await total({ "account.offbudget": false })).n > 3);
     const { tools } = await client.listTools();
+    assert.equal(tools.find((t) => t.name === "apply_changes")!.annotations!.destructiveHint, true);
+    assert.equal(tools.find((t) => t.name === "preview_changes")!.annotations!.readOnlyHint, true);
     const help = tools.find((t) => t.name === "query")!.description!;
     for (const word of ["hundredths", "transfer_id", "starting_balance_flag", "category.name", "imported_payee"]) assert.ok(help.includes(word), word);
   });
