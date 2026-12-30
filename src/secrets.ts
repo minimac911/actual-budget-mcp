@@ -11,7 +11,10 @@ const unlockAccount = (syncId: string) => `unlock ${syncId}`;
 export type Budget = { name: string; syncId: string; key: string };
 
 export function saveBudget(serverUrl: string, { name, syncId, key }: Budget) {
-  new Entry(service(serverUrl), `budget ${name}`).setPassword(JSON.stringify({ syncId, key }));
+  const entry = new Entry(service(serverUrl), `budget ${name}`);
+  // Windows can keep "Mine" beside "mine" and go on reading the older one, so remove every spelling first.
+  while (entry.getPassword() !== null) entry.deletePassword();
+  entry.setPassword(JSON.stringify({ syncId, key }));
 }
 
 export const listBudgets = (serverUrl: string): Budget[] =>
