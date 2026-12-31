@@ -7,7 +7,7 @@ import * as api from "@actual-app/api";
 
 const [url, fixture] = process.argv.slice(2);
 const SERVER_PASSWORD = "test-server-pw";
-const FILE_PASSWORDS: Record<string, string | undefined> = { mine: "file-pw", shared: undefined, work: undefined };
+const FILE_PASSWORDS: Record<string, string | undefined> = { mine: "file-pw", shared: undefined, work: undefined, changes: undefined };
 
 async function post(route: string, body: unknown, token = "") {
   const res = await fetch(url + route, {
@@ -64,7 +64,7 @@ for (const b of await api.getBudgets()) if (b.cloudFileId && b.groupId) ids[b.na
 const { token } = await post("/account/login", { loginMethod: "password", password: SERVER_PASSWORD });
 const makeKey = async (...names: string[]) =>
   (await post("/api-keys", { name: "mcp", fileIds: names.map((n) => ids[n].fileId) }, token)).key;
-const keys = { mine: await makeKey("mine"), shared: await makeKey("shared"), both: await makeKey("mine", "shared") };
+const keys = { mine: await makeKey("mine"), shared: await makeKey("shared"), both: await makeKey("mine", "shared"), changes: await makeKey("changes") };
 fs.writeFileSync(fixture, JSON.stringify({ url, ids, keys }, null, 2));
 await api.shutdown();
 try {

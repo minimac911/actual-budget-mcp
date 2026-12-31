@@ -6,8 +6,8 @@ Gives Claude read-only access to the data in an unlocked budget, so it can repor
 
 ## Requirements
 
-### Requirement: Budget data is never changed
-The server SHALL NOT offer any operation that creates, edits or deletes budget data.
+### Requirement: Reading never changes a budget
+The reading tools SHALL NOT create, edit or delete budget data.
 
 #### Scenario: Budget after reading
 - **WHEN** every read tool has been used on a budget

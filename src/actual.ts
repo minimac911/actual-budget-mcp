@@ -20,6 +20,22 @@ export const reader = {
 };
 export type Reader = typeof reader;
 
+const WRITABLE = ["category", "payee", "transfer_id", "notes"];
+
+/** The only way to change a budget. Handed to the apply step and to nothing else. */
+export function updateTransaction(id: string, fields: Record<string, string | null | undefined>) {
+  const other = Object.keys(fields).filter((f) => !WRITABLE.includes(f));
+  if (other.length) throw new Error(`Not allowed to change: ${other.join(", ")}`);
+  return actual.updateTransaction(id, fields as Parameters<typeof actual.updateTransaction>[1]);
+}
+
+export type Writer = {
+  update: typeof updateTransaction;
+  sync: () => Promise<unknown>;
+  /** Throws the local copy away and downloads the budget again. */
+  reload: () => Promise<unknown>;
+};
+
 /** How long a budget stays open after the last request. Changed only by tests. */
 export const idle = { ms: 2 * 60_000 };
 
@@ -106,8 +122,19 @@ export const openOnce = <T>(config: Config, budget: Budget, password: string | u
     password,
   );
 
-/** Entry point for tools. The budget stays open for a while, and is synced before each request. */
-export function readBudget<T>(config: Config, name: string, job: (reader: Reader) => Promise<T>): Promise<T> {
+async function open(config: Config, budget: Budget, password: string | undefined) {
+  await endSession();
+  const connection = await connect(config, budget.key);
+  session = { ...connection, config, budget, lastUsed: Date.now() };
+  try {
+    await actual.downloadBudget(budget.syncId, { password });
+  } catch (error) {
+    await endSession();
+    throw error;
+  }
+}
+
+function withBudget<T>(config: Config, name: string, job: (budget: Budget, password?: string) => Promise<T>): Promise<T> {
   return enqueue(async () => {
     const budget = findBudget(config.serverUrl, name);
     const unlocked = getUnlock(config.serverUrl, budget.syncId);
@@ -117,18 +144,8 @@ export function readBudget<T>(config: Config, name: string, job: (reader: Reader
     }
     try {
       const reusable = session?.budget.syncId === budget.syncId && session.budget.key === budget.key;
-      if (!reusable || !(await actual.sync().then(() => true, () => false))) {
-        await endSession();
-        const connection = await connect(config, budget.key);
-        session = { ...connection, config, budget, lastUsed: Date.now() };
-        try {
-          await actual.downloadBudget(budget.syncId, { password: unlocked.password });
-        } catch (error) {
-          await endSession();
-          throw error;
-        }
-      }
-      return await job(reader);
+      if (!reusable || !(await actual.sync().then(() => true, () => false))) await open(config, budget, unlocked.password);
+      return await job(budget, unlocked.password);
     } catch (error) {
       throw explain(error, [budget.key, unlocked.password]);
     } finally {
@@ -139,6 +156,16 @@ export function readBudget<T>(config: Config, name: string, job: (reader: Reader
     }
   });
 }
+
+/** Entry point for reading tools. The budget stays open for a while, and is synced before each request. */
+export const readBudget = <T>(config: Config, name: string, job: (reader: Reader, budget: Budget) => Promise<T>) =>
+  withBudget(config, name, (budget) => job(reader, budget));
+
+/** Entry point for applying an approved preview. */
+export const writeBudget = <T>(config: Config, name: string, job: (reader: Reader, writer: Writer, budget: Budget) => Promise<T>) =>
+  withBudget(config, name, (budget, password) =>
+    job(reader, { update: updateTransaction, sync: () => actual.sync(), reload: () => open(config, budget, password) }, budget),
+  );
 
 const isStale = (s: Session) =>
   Date.now() - s.lastUsed >= idle.ms || !getUnlock(s.config.serverUrl, s.budget.syncId);
